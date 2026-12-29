@@ -1,0 +1,20 @@
+# Xcode & macOS
+.DS_Store
+build/
+DerivedData/
+xcuserdata/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Web 3D Game & Admin (Vite / Node)
+node_modules/
+dist/
+.env
+.env.local
+.vercel/
+
+# Firebase
+GoogleService-Info.plist
+.firebase/
+firebase-debug.log
