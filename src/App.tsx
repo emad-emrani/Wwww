@@ -1,544 +1,553 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { GameCanvas } from './components/GameCanvas';
+import { AdminDashboard } from './components/AdminDashboard';
+import { AdminAuthGate } from './components/AdminAuthGate';
+import { isAdminUnlockedInSession } from './supabaseClient';
+import { loadPlayer, loadSettings, savePlayer, saveSettings } from './store';
 import {
-  BusModel,
-  DEFAULT_METALLIC_GREY_FLEET,
-  LeaderboardEntry
-} from './types/busTypes';
-import { Garage3DPreview } from './components/Garage3DPreview';
-import { BusDriving3DView } from './components/BusDriving3DView';
-import { AdminDashboardView } from './components/AdminDashboardView';
+  fetchCloudAnalytics,
+  fetchCloudSettings,
+  fetchPlayerFromCloud,
+  isCloudConfigured,
+  syncPlayerToCloud
+} from './supabaseClient';
+import { GameSettings, Lang, PlayerProfile } from './types';
+import { translations } from './i18n';
+import { Flame, Settings, Trophy, Coins, ChevronLeft, ChevronRight, RotateCcw, Bus, Medal } from 'lucide-react';
 
-type ScreenMode = 'login' | 'menu' | 'garage' | 'driving' | 'admin' | 'settings';
+export const App: React.FC = () => {
+  const [lang, setLang] = useState<Lang>('ar');
+  const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
+  const [player, setPlayer] = useState<PlayerProfile>(() => loadPlayer());
 
-const STORAGE_FLEET_KEY = 'metroline_fleet_v2';
+  const [screen, setScreen] = useState<'login' | 'playing' | 'crashed' | 'garage' | 'leaderboard'>('login');
+  const [showAdmin, setShowAdmin] = useState<boolean>(() => window.location.pathname.startsWith('/admin'));
+  const [adminAuthed, setAdminAuthed] = useState<boolean>(() => isAdminUnlockedInSession());
+  const titleTapCountRef = useRef<{ count: number; lastTap: number }>({ count: 0, lastTap: 0 });
 
-export default function App() {
-  const [screen, setScreen] = useState<ScreenMode>(() =>
-    window.location.hash === '#admin' ? 'admin' : 'login'
-  );
-  const [playerName, setPlayerName] = useState<string>('سائق محترف');
-  const [authMethod, setAuthMethod] = useState<string>('guest');
-  const [coins, setCoins] = useState<number>(1850);
-  const [highScore, setHighScore] = useState<number>(1420);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
-  const [adMobEnabled, setAdMobEnabled] = useState<boolean>(true);
-  const [showLeaderboard, setShowLeaderboard] = useState<boolean>(false);
+  const [targetLane, setTargetLane] = useState<number>(1);
+  const [score, setScore] = useState<number>(0);
+  const [nitroFuel, setNitroFuel] = useState<number>(100);
+  const [nitroActive, setNitroActive] = useState<boolean>(false);
+  const [crashJoke, setCrashJoke] = useState<string>('');
+  const [leaderboardList, setLeaderboardList] = useState<PlayerProfile[]>([]);
 
-  const [fleet, setFleet] = useState<BusModel[]>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_FLEET_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved) as BusModel[];
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch {
-      // fallback to default metallic grey fleet
-    }
-    return DEFAULT_METALLIC_GREY_FLEET;
-  });
-
-  const [selectedBusIndex, setSelectedBusIndex] = useState<number>(0);
+  const touchStartX = useRef<number | null>(null);
+  const t = translations[lang];
+  const isRtl = lang === 'ar' || lang === 'he';
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_FLEET_KEY, JSON.stringify(fleet));
-    } catch {
-      // ignore quota errors if large PNG uploaded
+    document.documentElement.dir = isRtl ? 'rtl' : 'ltr';
+    document.documentElement.lang = lang;
+  }, [lang, isRtl]);
+
+  // Hydrate global settings & player profile from Supabase Cloud when configured
+  useEffect(() => {
+    if (!isCloudConfigured()) return;
+    fetchCloudSettings().then((remoteSettings) => {
+      if (remoteSettings) {
+        setSettings(remoteSettings);
+        saveSettings(remoteSettings);
+      }
+    });
+    fetchPlayerFromCloud(player.id).then((remotePlayer) => {
+      if (remotePlayer) {
+        setPlayer((local) => {
+          const merged: PlayerProfile = {
+            ...local,
+            coins: Math.max(local.coins, remotePlayer.coins),
+            highScore: Math.max(local.highScore, remotePlayer.highScore),
+            prestigeLevel: Math.max(local.prestigeLevel, remotePlayer.prestigeLevel),
+            totalRuns: Math.max(local.totalRuns, remotePlayer.totalRuns),
+            unlockedBusIds: Array.from(new Set([...local.unlockedBusIds, ...remotePlayer.unlockedBusIds]))
+          };
+          savePlayer(merged);
+          return merged;
+        });
+      } else {
+        syncPlayerToCloud(player);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (screen === 'leaderboard' && isCloudConfigured()) {
+      fetchCloudAnalytics().then((summary) => {
+        if (summary) setLeaderboardList(summary.topPlayers);
+      });
     }
-  }, [fleet]);
+  }, [screen]);
 
-  const activeBus = fleet[selectedBusIndex] || fleet[0];
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (screen !== 'playing') return;
+      if (e.key === 'ArrowLeft' || e.key === 'a') {
+        setTargetLane((l) => Math.max(0, l - 1));
+      } else if (e.key === 'ArrowRight' || e.key === 'd') {
+        setTargetLane((l) => Math.min(2, l + 1));
+      } else if (e.key === ' ') {
+        setNitroActive(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === ' ') setNitroActive(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [screen]);
 
-  const leaderboard: LeaderboardEntry[] = [
-    { rank: 1, driverName: 'أبو سند - خط 402', distanceMeters: Math.max(3250, highScore), busName: fleet[1]?.name || activeBus.name },
-    { rank: 2, driverName: playerName, distanceMeters: highScore, busName: activeBus.name },
-    { rank: 3, driverName: 'سائق المدينة 14', distanceMeters: 1180, busName: fleet[0]?.name || activeBus.name }
-  ].sort((a, b) => b.distanceMeters - a.distanceMeters).map((item, i) => ({ ...item, rank: i + 1 }));
+  useEffect(() => {
+    if (screen !== 'playing') return;
+    const timer = setInterval(() => {
+      setNitroFuel((prev) => {
+        if (nitroActive) {
+          if (prev <= 2) {
+            setNitroActive(false);
+            return 0;
+          }
+          return prev - 4;
+        }
+        return Math.min(100, prev + 1.5);
+      });
+    }, 100);
+    return () => clearInterval(timer);
+  }, [screen, nitroActive]);
 
-  const handleLogin = (provider: string, display: string) => {
-    setAuthMethod(provider);
-    setPlayerName(display);
-    setScreen('menu');
+  const activeBuses = settings.buses.filter((b) => b.enabled);
+  const currentBus =
+    activeBuses.find((b) => b.id === player.selectedBusId) || activeBuses[0] || settings.buses[0];
+
+  const startRace = (provider?: PlayerProfile['provider']) => {
+    const updated = provider ? { ...player, provider } : player;
+    setPlayer(updated);
+    savePlayer(updated);
+    syncPlayerToCloud(updated);
+
+    setScore(0);
+    setTargetLane(1);
+    setNitroFuel(100);
+    setNitroActive(false);
+    setScreen('playing');
   };
 
-  if (screen === 'driving') {
-    return (
-      <>
-        <BusDriving3DView
-          bus={activeBus}
-          coins={coins}
-          soundEnabled={soundEnabled}
-          adMobEnabled={adMobEnabled}
-          onAddCoinsAndScore={(addedCoins, dist) => {
-            if (addedCoins > 0) setCoins((c) => c + addedCoins);
-            if (dist > highScore) setHighScore(dist);
-          }}
-          onExitToMenu={() => setScreen('menu')}
-          onOpenAdmin={() => setScreen('admin')}
-          onOpenLeaderboard={() => setShowLeaderboard(true)}
-        />
-        {showLeaderboard && (
-          <LeaderboardModal entries={leaderboard} onClose={() => setShowLeaderboard(false)} />
-        )}
-      </>
-    );
-  }
+  const handleCrash = () => {
+    setNitroActive(false);
+    const jokes = t.crashJokes.split('|');
+    setCrashJoke(jokes[Math.floor(Math.random() * jokes.length)]);
 
-  if (screen === 'admin') {
-    return (
-      <AdminDashboardView
-        fleet={fleet}
-        selectedBusIndex={selectedBusIndex}
-        adMobEnabled={adMobEnabled}
-        onUpdateFleet={(updated, newIdx) => {
-          setFleet(updated);
-          if (typeof newIdx === 'number') setSelectedBusIndex(newIdx);
-        }}
-        onToggleAdMob={() => setAdMobEnabled((v) => !v)}
-        onLaunch3DTestDrive={(idx) => {
-          setSelectedBusIndex(idx);
-          setScreen('driving');
-        }}
-        onBackToGameMenu={() => setScreen('menu')}
-      />
-    );
-  }
+    const newHigh = Math.max(player.highScore, score);
+    const newPrestige = Math.max(player.prestigeLevel, 1 + Math.floor(newHigh / settings.prestigeThreshold));
+    const updated: PlayerProfile = {
+      ...player,
+      highScore: newHigh,
+      prestigeLevel: newPrestige,
+      totalRuns: player.totalRuns + 1
+    };
+    setPlayer(updated);
+    savePlayer(updated);
+    syncPlayerToCloud(updated);
+    setScreen('crashed');
+  };
 
-  if (screen === 'login') {
-    return (
-      <div
-        style={{
-          minHeight: '100vh',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: 20,
-          background: 'radial-gradient(circle at top, #1e293b 0%, #0b1120 70%)'
-        }}
-      >
-        <div
-          style={{
-            maxWidth: 880,
-            width: '100%',
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
-            gap: 24,
-            background: 'rgba(30, 41, 59, 0.85)',
-            border: '1px solid rgba(56, 189, 248, 0.25)',
-            borderRadius: 24,
-            padding: 26,
-            boxShadow: '0 20px 50px rgba(0,0,0,0.45)'
-          }}
-        >
-          <div>
-            <span
-              style={{
-                background: 'rgba(41, 169, 225, 0.18)',
-                color: '#38bdf8',
-                padding: '4px 12px',
-                borderRadius: 999,
-                fontSize: 12,
-                fontWeight: 700
-              }}
-            >
-              تعمل على المتصفح + مشروع iOS Xcode جاهز
-            </span>
-            <h1 style={{ margin: '12px 0 8px', fontSize: 28, color: '#fff' }}>
-              METROLINE 3D BUS SIMULATOR
-            </h1>
-            <p style={{ color: '#94a3b8', fontSize: 14, lineHeight: 1.6, marginBottom: 14 }}>
-              محاكي قيادة الحافلات الرصاصية بمنظور الشخص الثالث مع محطات الركاب، فتح الأبواب، ولوحة تحكم مباشرة لإضافة الحافلات والرسومات.
-            </p>
-            <Garage3DPreview bus={activeBus} height={205} />
-          </div>
+  const handleCoinCollect = () => {
+    setPlayer((prev) => {
+      const updated = { ...prev, coins: prev.coins + settings.coinValue };
+      savePlayer(updated);
+      return updated;
+    });
+  };
 
-          <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 12 }}>
-            <button
-              onClick={() => handleLogin('apple', 'سائق Apple ID')}
-              style={{
-                padding: '14px 18px',
-                borderRadius: 14,
-                border: 'none',
-                background: '#ffffff',
-                color: '#0f172a',
-                fontWeight: 800,
-                fontSize: 15,
-                cursor: 'pointer'
-              }}
-            >
-               تسجيل الدخول عبر Sign in with Apple
-            </button>
+  const openAdmin = () => {
+    window.history.pushState({}, '', '/admin');
+    setShowAdmin(true);
+  };
 
-            <button
-              onClick={() => handleLogin('google', 'سائق Google')}
-              style={{
-                padding: '14px 18px',
-                borderRadius: 14,
-                border: '1px solid #475569',
-                background: '#0f172a',
-                color: '#f8fafc',
-                fontWeight: 700,
-                fontSize: 15,
-                cursor: 'pointer'
-              }}
-            >
-              🌐 المتابعة باستخدام حساب Google
-            </button>
-
-            <button
-              onClick={() => handleLogin('guest', 'سائق ضيف')}
-              style={{
-                padding: '14px 18px',
-                borderRadius: 14,
-                border: 'none',
-                background: 'linear-gradient(135deg, #43b047, #29a9e1)',
-                color: '#fff',
-                fontWeight: 800,
-                fontSize: 15,
-                cursor: 'pointer'
-              }}
-            >
-              🎮 اللعب السريع ومشاهدة اللعبة فوراً (Guest)
-            </button>
-
-            <button
-              onClick={() => setScreen('admin')}
-              style={{
-                padding: '12px 18px',
-                borderRadius: 14,
-                border: '1px dashed #38bdf8',
-                background: 'rgba(56, 189, 248, 0.1)',
-                color: '#38bdf8',
-                fontWeight: 700,
-                fontSize: 14,
-                cursor: 'pointer',
-                marginTop: 4
-              }}
-            >
-              ⚙️ الدخول المباشر إلى لوحة التحكم الإدارية
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const closeAdmin = () => {
+    window.history.pushState({}, '', '/');
+    setShowAdmin(false);
+  };
 
   return (
-    <div style={{ minHeight: '100vh', background: '#0b1120', padding: 20 }}>
-      <div style={{ maxWidth: 1000, margin: '0 auto' }}>
-        {/* شريط الحالة العلوي */}
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: 12,
-            background: '#1e293b',
-            padding: '12px 18px',
-            borderRadius: 16,
-            border: '1px solid #334155'
-          }}
-        >
-          <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-            <span style={{ fontWeight: 800, color: '#4ade80' }}>💵 ${coins.toLocaleString()}</span>
-            <span style={{ fontWeight: 700, color: '#facc15' }}>🏆 أعلى مسافة: {highScore} م</span>
-            <span style={{ fontSize: 13, color: '#cbd5e1' }}>👤 {playerName} ({authMethod})</span>
-          </div>
+    <div
+      className="relative w-screen h-screen overflow-hidden bg-gray-950"
+      onTouchStart={(e) => {
+        touchStartX.current = e.touches[0].clientX;
+      }}
+      onTouchEnd={(e) => {
+        if (screen !== 'playing' || touchStartX.current === null) return;
+        const dx = e.changedTouches[0].clientX - touchStartX.current;
+        if (Math.abs(dx) > 36) {
+          if (dx > 0) setTargetLane((l) => Math.min(2, l + 1));
+          else setTargetLane((l) => Math.max(0, l - 1));
+        }
+        touchStartX.current = null;
+      }}
+    >
+      <div className="absolute inset-0">
+        <GameCanvas
+          bus={currentBus}
+          settings={settings}
+          targetLane={targetLane}
+          nitroActive={nitroActive}
+          isPlaying={screen === 'playing'}
+          onScoreTick={(pts) => setScore((s) => s + pts)}
+          onCoinCollect={handleCoinCollect}
+          onCrash={handleCrash}
+        />
+      </div>
 
-          <div style={{ display: 'flex', gap: 8 }}>
+      <div className="absolute top-3 inset-x-3 z-20 flex items-center justify-between pointer-events-auto">
+        <div className="flex items-center gap-1 bg-gray-950/75 backdrop-blur px-2 py-1 rounded-full border border-white/15">
+          {(['ar', 'he', 'en'] as Lang[]).map((l) => (
             <button
-              onClick={() => setShowLeaderboard(true)}
-              style={navPillStyle}
+              key={l}
+              onClick={() => setLang(l)}
+              className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                lang === l ? 'bg-yellow-400 text-gray-950' : 'text-gray-300'
+              }`}
             >
-              🏆 المتصدرون
+              {l === 'ar' ? 'عربي' : l === 'he' ? 'עברית' : 'EN'}
             </button>
-            <button
-              onClick={() => setScreen('admin')}
-              style={{ ...navPillStyle, borderColor: '#38bdf8', color: '#38bdf8' }}
-            >
-              ⚙️ لوحة التحكم
-            </button>
-            <button
-              onClick={() => setScreen('settings')}
-              style={navPillStyle}
-            >
-              الإعدادات
-            </button>
-          </div>
+          ))}
         </div>
 
-        {screen === 'settings' ? (
-          <div
-            style={{
-              background: '#1e293b',
-              borderRadius: 20,
-              padding: 24,
-              marginTop: 20,
-              border: '1px solid #334155',
-              display: 'grid',
-              gap: 16
-            }}
+        {!settings.hideAdminButton && (
+          <button
+            onClick={openAdmin}
+            className="flex items-center gap-1.5 bg-gray-950/80 backdrop-blur border border-yellow-400/50 text-yellow-400 px-3 py-1.5 rounded-full text-xs font-bold shadow"
           >
-            <h2 style={{ margin: 0, color: '#38bdf8' }}>الإعدادات ومتطلبات متجر App Store</h2>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={soundEnabled}
-                onChange={(e) => setSoundEnabled(e.target.checked)}
-              />
-              تفعيل المؤثرات الصوتية (بوق الحافلة، الأبواب، مكافآت الركاب)
-            </label>
-
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-              <button
-                onClick={() => alert('تمت مزامنة واستعادة المشتريات بنجاح (StoreKit 2 Sync).')}
-                style={navPillStyle}
-              >
-                🔄 استعادة المشتريات (Restore Purchases)
-              </button>
-              <button
-                onClick={() => {
-                  localStorage.removeItem(STORAGE_FLEET_KEY);
-                  setFleet(DEFAULT_METALLIC_GREY_FLEET);
-                  setCoins(500);
-                  setHighScore(0);
-                  setScreen('login');
-                }}
-                style={{ ...navPillStyle, borderColor: '#ef4444', color: '#fca5a5' }}
-              >
-                🗑️ حذف الحساب وبيانات اللاعب نهائياً
-              </button>
-            </div>
-
-            <button
-              onClick={() => setScreen('menu')}
-              style={{
-                width: 180,
-                padding: 12,
-                borderRadius: 12,
-                border: 'none',
-                background: '#38bdf8',
-                color: '#0f172a',
-                fontWeight: 800,
-                cursor: 'pointer'
-              }}
-            >
-              رجوع للكراج
-            </button>
-          </div>
-        ) : (
-          <div
-            style={{
-              marginTop: 20,
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))',
-              gap: 20
-            }}
-          >
-            {/* كراج المعاينة ثلاثية الأبعاد واختيار الحافلة */}
-            <div
-              style={{
-                background: '#1e293b',
-                borderRadius: 20,
-                padding: 20,
-                border: '1px solid #334155'
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                <h2 style={{ margin: 0, fontSize: 19 }}>كراج الحافلات الرصاصية (3D)</h2>
-                <span style={{ fontSize: 12, color: '#38bdf8', fontWeight: 700 }}>
-                  {selectedBusIndex + 1} / {fleet.length}
-                </span>
-              </div>
-
-              <Garage3DPreview bus={activeBus} height={260} />
-
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 14 }}>
-                <button
-                  onClick={() => setSelectedBusIndex((i) => (i - 1 + fleet.length) % fleet.length)}
-                  style={navPillStyle}
-                >
-                  ▶ الحافلة السابقة
-                </button>
-                <div style={{ textAlign: 'center' }}>
-                  <div style={{ fontWeight: 800, fontSize: 16 }}>{activeBus.name}</div>
-                  <div style={{ fontSize: 12, color: '#94a3b8' }}>{activeBus.routeLabel}</div>
-                </div>
-                <button
-                  onClick={() => setSelectedBusIndex((i) => (i + 1) % fleet.length)}
-                  style={navPillStyle}
-                >
-                  الحافلة التالية ◀
-                </button>
-              </div>
-            </div>
-
-            {/* مواصفات الحافلة وأزرار بدء القيادة */}
-            <div
-              style={{
-                background: '#1e293b',
-                borderRadius: 20,
-                padding: 22,
-                border: '1px solid #334155',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'space-between',
-                gap: 16
-              }}
-            >
-              <div>
-                <h3 style={{ marginTop: 0, color: '#38bdf8' }}>مواصفات الحافلة المختارة</h3>
-                <div style={{ display: 'grid', gap: 10, fontSize: 14 }}>
-                  <StatBar label="السرعة القصوى" value={`${activeBus.maxSpeedKmh} كم/س`} percent={activeBus.maxSpeedKmh / 1.4} />
-                  <StatBar label="ثبات المناورة والتحكم" value={`${activeBus.handling}%`} percent={activeBus.handling} />
-                  <StatBar label="سعة الركاب" value={`${activeBus.passengerCapacity} راكب`} percent={activeBus.passengerCapacity * 1.6} />
-                </div>
-                <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 14, lineHeight: 1.6 }}>
-                  • يمكنك التحكم بالحافلة عبر <strong>أزرار اللمس على الشاشة</strong> (للآيفون والآيباد) أو عبر <strong>الأسهم / WASD</strong> على الحاسوب.<br />
-                  • توقف داخل المربع الأصفر عند المحطة واضغط زر الباب الأخضر 🚪 لصعود الركاب وكسب العملات.
-                </p>
-              </div>
-
-              <div style={{ display: 'grid', gap: 10 }}>
-                <button
-                  onClick={() => setScreen('driving')}
-                  style={{
-                    padding: 16,
-                    borderRadius: 14,
-                    border: 'none',
-                    background: 'linear-gradient(135deg, #43b047, #29a9e1)',
-                    color: '#fff',
-                    fontSize: 17,
-                    fontWeight: 900,
-                    cursor: 'pointer'
-                  }}
-                >
-                  🚍 ابدأ القيادة الآن (منظور الشخص الثالث 3D)
-                </button>
-
-                <button
-                  onClick={() => setScreen('admin')}
-                  style={{
-                    padding: 13,
-                    borderRadius: 14,
-                    border: '1px solid #38bdf8',
-                    background: 'rgba(56, 189, 248, 0.12)',
-                    color: '#38bdf8',
-                    fontSize: 14,
-                    fontWeight: 800,
-                    cursor: 'pointer'
-                  }}
-                >
-                  🎨 تعديل رسومات الحافلة أو إضافة حافلة من لوحة التحكم
-                </button>
-              </div>
-            </div>
-          </div>
+            <Settings className="w-3.5 h-3.5" />
+            <span>{t.adminPanel}</span>
+          </button>
         )}
       </div>
 
-      {showLeaderboard && (
-        <LeaderboardModal entries={leaderboard} onClose={() => setShowLeaderboard(false)} />
+      {screen === 'login' && (
+        <div className="absolute inset-0 z-10 bg-gradient-to-t from-gray-950 via-gray-950/65 to-transparent flex flex-col items-center justify-end pb-10 px-6">
+          <div className="text-center mb-5">
+            <span className="inline-block bg-yellow-400 text-gray-950 font-black text-xs px-3 py-1 rounded-full mb-2 shadow">
+              RAHATBUS 3D • خط رهط
+            </span>
+            <h1
+              onClick={() => {
+                const now = Date.now();
+                if (now - titleTapCountRef.current.lastTap < 800) {
+                  titleTapCountRef.current.count += 1;
+                } else {
+                  titleTapCountRef.current.count = 1;
+                }
+                titleTapCountRef.current.lastTap = now;
+                if (titleTapCountRef.current.count >= 5) {
+                  titleTapCountRef.current.count = 0;
+                  openAdmin();
+                }
+              }}
+              className="calligraphy-title text-6xl text-yellow-400 drop-shadow-[0_4px_18px_rgba(250,204,21,0.45)] py-1 cursor-pointer"
+            >
+              {t.title}
+            </h1>
+            <p className="text-sm text-gray-200 font-bold mt-1">{t.subtitle}</p>
+          </div>
+
+          <div className="w-full max-w-xs space-y-2.5">
+            <input
+              value={player.name}
+              onChange={(e) => {
+                const updated = { ...player, name: e.target.value };
+                setPlayer(updated);
+                savePlayer(updated);
+              }}
+              placeholder={t.driverNamePlaceholder}
+              className="w-full bg-gray-900/90 border border-yellow-400/40 rounded-2xl px-4 py-2.5 text-center text-sm font-bold text-white focus:outline-none focus:border-yellow-400"
+            />
+
+            <button
+              onClick={() => startRace('guest')}
+              className="w-full bg-yellow-400 hover:bg-yellow-300 text-gray-950 font-black py-3.5 rounded-2xl text-base shadow-lg shadow-yellow-400/25 transition active:scale-95"
+            >
+              {t.playNow}
+            </button>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => setScreen('garage')}
+                className="bg-white/10 backdrop-blur border border-yellow-400/40 text-yellow-300 font-bold py-2.5 rounded-2xl text-xs flex items-center justify-center gap-1.5"
+              >
+                <Bus className="w-4 h-4" />
+                <span>{t.garage} ({currentBus.lineNumber})</span>
+              </button>
+              <button
+                onClick={() => setScreen('leaderboard')}
+                className="bg-white/10 backdrop-blur border border-yellow-400/40 text-yellow-300 font-bold py-2.5 rounded-2xl text-xs flex items-center justify-center gap-1.5"
+              >
+                <Medal className="w-4 h-4" />
+                <span>{t.leaderboard}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                onClick={() => startRace('apple')}
+                className="bg-white text-gray-950 font-bold py-2.5 rounded-xl text-xs"
+              >
+                {t.appleLogin}
+              </button>
+              <button
+                onClick={() => startRace('google')}
+                className="bg-gray-900 border border-gray-700 text-white font-bold py-2.5 rounded-xl text-xs"
+              >
+                {t.googleLogin}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {screen === 'leaderboard' && (
+        <div className="absolute inset-0 z-20 bg-gray-950/90 backdrop-blur flex flex-col justify-between p-6 pt-16">
+          <div className="max-w-md mx-auto w-full space-y-3 overflow-y-auto">
+            <h2 className="text-xl font-black text-yellow-400 flex items-center gap-2">
+              <Medal className="w-6 h-6" />
+              <span>{t.leaderboard}</span>
+            </h2>
+            {(leaderboardList.length > 0 ? leaderboardList : [player]).map((p, idx) => (
+              <div
+                key={p.id}
+                className={`p-3.5 rounded-2xl border flex items-center justify-between ${
+                  p.id === player.id ? 'bg-yellow-400/15 border-yellow-400' : 'bg-gray-900 border-gray-800'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <span className="w-7 h-7 rounded-full bg-yellow-400 text-gray-950 font-black text-xs flex items-center justify-center">
+                    {idx + 1}
+                  </span>
+                  <div>
+                    <p className="font-bold text-sm">{p.name}</p>
+                    <p className="text-[11px] text-gray-400">Prestige Lv.{p.prestigeLevel}</p>
+                  </div>
+                </div>
+                <span className="font-black text-yellow-400">{p.highScore}</span>
+              </div>
+            ))}
+          </div>
+          <button
+            onClick={() => setScreen('login')}
+            className="max-w-md mx-auto w-full bg-yellow-400 text-gray-950 font-black py-3 rounded-2xl"
+          >
+            {t.backToGame}
+          </button>
+        </div>
+      )}
+
+      {screen === 'garage' && (
+        <div className="absolute inset-0 z-20 bg-gray-950/90 backdrop-blur flex flex-col justify-between p-6 pt-16">
+          <div className="max-w-md mx-auto w-full space-y-3 overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h2 className="text-xl font-black text-yellow-400">{t.garage}</h2>
+              <span className="text-sm font-bold text-yellow-300">{player.coins} 🪙</span>
+            </div>
+            {activeBuses.map((b) => {
+              const unlocked = player.unlockedBusIds.includes(b.id);
+              const selected = player.selectedBusId === b.id;
+              return (
+                <div
+                  key={b.id}
+                  className={`p-4 rounded-2xl border flex items-center justify-between ${
+                    selected ? 'bg-yellow-400/15 border-yellow-400' : 'bg-gray-900 border-gray-800'
+                  }`}
+                >
+                  <div>
+                    <span className="text-xs bg-yellow-400 text-gray-950 font-black px-2 py-0.5 rounded">
+                      خط {b.lineNumber}
+                    </span>
+                    <p className="font-bold mt-1">
+                      {lang === 'ar' ? b.nameAr : lang === 'he' ? b.nameHe : b.nameEn}
+                    </p>
+                    <p className="text-xs text-gray-400">Speed: {b.speed} • Nitro: {b.nitroBoost}x</p>
+                  </div>
+                  {unlocked ? (
+                    <button
+                      onClick={() => {
+                        const updated = { ...player, selectedBusId: b.id };
+                        setPlayer(updated);
+                        savePlayer(updated);
+                        syncPlayerToCloud(updated);
+                      }}
+                      className="bg-yellow-400 text-gray-950 font-bold px-4 py-2 rounded-xl text-xs"
+                    >
+                      {selected ? '✓' : t.select}
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        if (player.coins >= b.price) {
+                          const updated: PlayerProfile = {
+                            ...player,
+                            coins: player.coins - b.price,
+                            unlockedBusIds: [...player.unlockedBusIds, b.id],
+                            selectedBusId: b.id
+                          };
+                          setPlayer(updated);
+                          savePlayer(updated);
+                          syncPlayerToCloud(updated);
+                        }
+                      }}
+                      className="bg-white text-gray-950 font-bold px-3.5 py-2 rounded-xl text-xs"
+                    >
+                      {t.buy} ({b.price} 🪙)
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <button
+            onClick={() => setScreen('login')}
+            className="max-w-md mx-auto w-full bg-yellow-400 text-gray-950 font-black py-3 rounded-2xl"
+          >
+            {t.backToGame}
+          </button>
+        </div>
+      )}
+
+      {screen === 'playing' && (
+        <>
+          <div className="absolute top-14 inset-x-4 z-10 flex items-center justify-between pointer-events-none">
+            <div className="bg-gray-950/75 backdrop-blur border border-yellow-400/40 px-3.5 py-1.5 rounded-2xl">
+              <p className="text-[10px] text-gray-300">{t.score}</p>
+              <p className="text-xl font-black text-yellow-400">{score}</p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="bg-gray-950/75 backdrop-blur border border-white/15 px-3 py-1.5 rounded-2xl flex items-center gap-1.5">
+                <Coins className="w-4 h-4 text-yellow-400" />
+                <span className="font-black text-sm">{player.coins}</span>
+              </div>
+              <div className="bg-gray-950/75 backdrop-blur border border-white/15 px-3 py-1.5 rounded-2xl flex items-center gap-1.5">
+                <Trophy className="w-4 h-4 text-yellow-400" />
+                <span className="font-black text-xs">Lv.{player.prestigeLevel}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="absolute bottom-7 inset-x-5 z-10 flex items-center justify-between">
+            <button
+              onPointerDown={() => setTargetLane((l) => Math.max(0, l - 1))}
+              className="w-16 h-16 rounded-2xl bg-gray-950/70 backdrop-blur border-2 border-white/25 flex items-center justify-center active:scale-90"
+            >
+              <ChevronLeft className="w-8 h-8 text-white" />
+            </button>
+
+            <button
+              onPointerDown={() => nitroFuel > 15 && setNitroActive(true)}
+              onPointerUp={() => setNitroActive(false)}
+              onPointerLeave={() => setNitroActive(false)}
+              className={`px-6 py-3.5 rounded-2xl font-black flex flex-col items-center border-2 shadow-lg transition active:scale-95 ${
+                nitroActive
+                  ? 'bg-sky-500 border-white text-white shadow-sky-400/50'
+                  : 'bg-yellow-400 border-white text-gray-950 shadow-yellow-400/40'
+              }`}
+            >
+              <div className="flex items-center gap-1 text-sm">
+                <Flame className="w-4 h-4" />
+                <span>{t.nitro}</span>
+              </div>
+              <div className="w-20 h-1.5 bg-gray-950/30 rounded-full overflow-hidden mt-1">
+                <div className="h-full bg-gray-950" style={{ width: `${nitroFuel}%` }} />
+              </div>
+            </button>
+
+            <button
+              onPointerDown={() => setTargetLane((l) => Math.min(2, l + 1))}
+              className="w-16 h-16 rounded-2xl bg-gray-950/70 backdrop-blur border-2 border-white/25 flex items-center justify-center active:scale-90"
+            >
+              <ChevronRight className="w-8 h-8 text-white" />
+            </button>
+          </div>
+        </>
+      )}
+
+      {screen === 'crashed' && (
+        <div className="absolute inset-0 z-20 bg-gray-950/85 backdrop-blur-sm flex items-center justify-center p-6">
+          <div className="bg-gray-900 border-2 border-yellow-400 rounded-3xl p-6 max-w-sm w-full text-center space-y-4 shadow-2xl">
+            <div className="text-5xl">🐪🚌💥</div>
+            <h2 className="text-2xl font-black text-yellow-400">{t.crashTitle}</h2>
+            <p className="text-sm text-gray-200 bg-gray-800/80 rounded-2xl p-3 font-bold leading-relaxed">
+              "{crashJoke}"
+            </p>
+            <div className="flex justify-around bg-gray-950 rounded-2xl py-3">
+              <div>
+                <p className="text-xs text-gray-400">{t.score}</p>
+                <p className="text-xl font-black text-yellow-400">{score}</p>
+              </div>
+              <div>
+                <p className="text-xs text-gray-400">Best</p>
+                <p className="text-xl font-black text-white">{player.highScore}</p>
+              </div>
+            </div>
+
+            <button
+              onClick={() => startRace()}
+              className="w-full bg-yellow-400 text-gray-950 font-black py-3.5 rounded-2xl flex items-center justify-center gap-2 text-base"
+            >
+              <RotateCcw className="w-5 h-5" />
+              <span>{t.retry}</span>
+            </button>
+
+            {settings.admob.enabled && settings.admob.rewardedEnabled && (
+              <button
+                onClick={() => setScreen('playing')}
+                className="w-full bg-sky-500 text-white font-bold py-2.5 rounded-2xl text-xs"
+              >
+                {t.reviveAd}
+              </button>
+            )}
+
+            <button
+              onClick={() => setScreen('login')}
+              className="text-xs text-gray-400 underline"
+            >
+              {t.title}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {settings.admob.enabled && settings.admob.bannerEnabled && !showAdmin && (
+        <div className="absolute bottom-0 inset-x-0 z-30 bg-gray-900 border-t border-yellow-400/30 text-center py-1 text-[10px] text-gray-300">
+          AdMob Banner Active ({settings.admob.bannerUnitId || 'Test Unit'})
+        </div>
+      )}
+
+      {showAdmin && !adminAuthed && (
+        <AdminAuthGate
+          settingsPinHash={settings.adminPinHash}
+          onAuthenticated={() => setAdminAuthed(true)}
+          onCancel={closeAdmin}
+        />
+      )}
+
+      {showAdmin && adminAuthed && (
+        <AdminDashboard
+          settings={settings}
+          player={player}
+          lang={lang}
+          onSaveSettings={(next) => {
+            setSettings(next);
+            saveSettings(next);
+          }}
+          onClose={() => {
+            setAdminAuthed(isAdminUnlockedInSession());
+            closeAdmin();
+          }}
+        />
       )}
     </div>
   );
-}
-
-function StatBar({ label, value, percent }: { label: string; value: string; percent: number }) {
-  return (
-    <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-        <span style={{ color: '#cbd5e1' }}>{label}</span>
-        <span style={{ fontWeight: 800 }}>{value}</span>
-      </div>
-      <div style={{ height: 8, background: '#0f172a', borderRadius: 999, overflow: 'hidden' }}>
-        <div
-          style={{
-            width: `${Math.min(100, Math.max(15, percent))}%`,
-            height: '100%',
-            background: 'linear-gradient(90deg, #43b047, #29a9e1)'
-          }}
-        />
-      </div>
-    </div>
-  );
-}
-
-function LeaderboardModal({ entries, onClose }: { entries: LeaderboardEntry[]; onClose: () => void }) {
-  return (
-    <div
-      style={{
-        position: 'fixed',
-        inset: 0,
-        background: 'rgba(0,0,0,0.72)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        zIndex: 50,
-        padding: 16,
-        direction: 'rtl'
-      }}
-    >
-      <div
-        style={{
-          background: '#1e293b',
-          borderRadius: 20,
-          padding: 22,
-          maxWidth: 440,
-          width: '100%',
-          border: '1px solid #38bdf8'
-        }}
-      >
-        <h3 style={{ marginTop: 0, color: '#facc15' }}>🏆 لوحة متصدري Game Center</h3>
-        <div style={{ display: 'grid', gap: 10 }}>
-          {entries.map((e) => (
-            <div
-              key={e.rank}
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                padding: '10px 14px',
-                borderRadius: 12,
-                background: '#0f172a'
-              }}
-            >
-              <div>
-                <strong>#{e.rank} {e.driverName}</strong>
-                <div style={{ fontSize: 11, color: '#94a3b8' }}>{e.busName}</div>
-              </div>
-              <span style={{ color: '#4ade80', fontWeight: 800 }}>{e.distanceMeters} م</span>
-            </div>
-          ))}
-        </div>
-        <button
-          onClick={onClose}
-          style={{
-            marginTop: 16,
-            width: '100%',
-            padding: 11,
-            borderRadius: 12,
-            border: 'none',
-            background: '#38bdf8',
-            color: '#0f172a',
-            fontWeight: 800,
-            cursor: 'pointer'
-          }}
-        >
-          إغلاق
-        </button>
-      </div>
-    </div>
-  );
-}
-
-const navPillStyle: React.CSSProperties = {
-  padding: '8px 14px',
-  borderRadius: 10,
-  border: '1px solid #475569',
-  background: '#0f172a',
-  color: '#f8fafc',
-  fontSize: 13,
-  fontWeight: 700,
-  cursor: 'pointer'
 };
+
+export default App;

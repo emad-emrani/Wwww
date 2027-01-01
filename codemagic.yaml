@@ -1,0 +1,31 @@
+workflows:
+  ios-rahatbus-release:
+    name: RAHATBUS 3D iOS App Store Build
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.rahatpost.rahatbus
+      node: 20
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Install Dependencies & Build 3D Web Bundle
+        script: |
+          npm install
+          npm run optimize:glb
+          npm run build
+      - name: Sync Capacitor iOS Project
+        script: |
+          if [ ! -d "ios" ]; then
+            npx cap add ios
+          fi
+          cp ios-template/PrivacyInfo.xcprivacy ios/App/App/PrivacyInfo.xcprivacy || true
+          npx cap sync ios
+      - name: Set Up Code Signing & Build IPA
+        script: |
+          xcode-project use-profiles
+          xcode-project build-ipa --workspace "ios/App/App.xcworkspace" --scheme "App"
+    artifacts:
+      - build/ios/ipa/*.ipa
